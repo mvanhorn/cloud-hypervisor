@@ -952,15 +952,17 @@ fn start_vmm(
         (None, None) => Ok(None),
     }?;
 
-    if let Some(monitor) = event_monitor {
-        vmm::start_event_monitor_thread(
-            monitor,
-            &seccomp_action,
-            landlock_enable,
-            exit_evt.try_clone().unwrap(),
-        )
-        .map_err(Error::EventMonitorThread)?;
-    }
+    let event_monitor_thread = event_monitor
+        .map(|monitor| {
+            vmm::start_event_monitor_thread(
+                monitor,
+                &seccomp_action,
+                landlock_enable,
+                exit_evt.try_clone().unwrap(),
+            )
+            .map_err(Error::EventMonitorThread)
+        })
+        .transpose()?;
 
     event!("vmm", "starting");
 
@@ -1050,6 +1052,13 @@ fn start_vmm(
     #[cfg(feature = "dbus_api")]
     if let Some(chs) = vmm_thread_handle.dbus_shutdown_chs {
         dbus_api_graceful_shutdown(chs);
+    }
+
+    // Write out the events still queued, such as those of the VM shutting
+    // down, before the process exits.
+    event_monitor::close();
+    if let Some(event_monitor_thread) = event_monitor_thread {
+        event_monitor_thread.join().ok();
     }
 
     r

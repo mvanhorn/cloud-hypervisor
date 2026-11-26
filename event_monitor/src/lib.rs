@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::unix::io::AsRawFd;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
@@ -47,7 +47,7 @@ impl Monitor {
 }
 
 struct MonitorHandle {
-    tx: mpsc::Sender<String>,
+    tx: Mutex<Option<mpsc::Sender<String>>>,
     start: Instant,
 }
 
@@ -82,7 +82,7 @@ pub fn set_monitor(file: Option<File>) -> io::Result<Monitor> {
     let monitor = Monitor::new(rx, file);
 
     MONITOR.get_or_init(|| MonitorHandle {
-        tx,
+        tx: Mutex::new(Some(tx)),
         start: Instant::now(),
     });
 
@@ -122,9 +122,19 @@ pub fn event_log(source: &str, event: &str, properties: Option<&HashMap<Cow<str>
             properties,
         };
 
-        if let Ok(event) = serde_json::to_string_pretty(&event) {
-            monitor_handle.tx.send(event).ok();
+        if let Ok(event) = serde_json::to_string_pretty(&event)
+            && let Some(tx) = monitor_handle.tx.lock().unwrap().as_ref()
+        {
+            tx.send(event).ok();
         }
+    }
+}
+
+/// Stop accepting events. The monitor thread exits once it has handled the
+/// events sent before, so joining it afterwards ensures they are written.
+pub fn close() {
+    if let Some(monitor_handle) = MONITOR.get() {
+        monitor_handle.tx.lock().unwrap().take();
     }
 }
 
