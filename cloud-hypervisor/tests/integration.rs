@@ -13390,6 +13390,7 @@ mod windows {
                 &self.guest.network.guest_ip0,
                 DEFAULT_SSH_RETRIES,
                 DEFAULT_SSH_TIMEOUT,
+                None,
             )
             .unwrap()
         }

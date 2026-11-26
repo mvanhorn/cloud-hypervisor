@@ -822,6 +822,9 @@ pub struct PasswordAuth {
 
 pub const DEFAULT_SSH_RETRIES: u8 = 6;
 pub const DEFAULT_SSH_TIMEOUT: u8 = 10;
+// Bounds each attempt of the short commands run through the Guest helpers,
+// so that a stalled session fails rather than blocking the test.
+const GUEST_SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Error, Debug)]
 pub enum SshCommandError {
@@ -839,6 +842,8 @@ pub enum SshCommandError {
     ExitStatus(#[source] ssh2::Error),
     #[error("The exit code indicates failure: {0}")]
     NonZeroExitStatus(i32),
+    #[error("Reading SSH command output failed")]
+    Read(#[source] io::Error),
     #[error("Failed to read file")]
     FileRead(#[source] io::Error),
     #[error("Failed to read metadata")]
@@ -986,8 +991,13 @@ pub fn ssh_command_ip_with_auth(
         .map_err(SshCommandError::ChannelSession)?;
     channel.exec(command).map_err(SshCommandError::Command)?;
     // Intentionally ignore these results here as their failure
-    // does not precipitate a repeat
-    let _ = channel.read_to_string(&mut s);
+    // does not precipitate a repeat, except for a command that has not
+    // finished within the timeout.
+    if let Err(e) = channel.read_to_string(&mut s)
+        && e.kind() == io::ErrorKind::TimedOut
+    {
+        return Err(SshCommandError::Read(e));
+    }
     let _ = channel.close();
     let _ = channel.wait_close();
     let status = channel.exit_status().map_err(SshCommandError::ExitStatus)?;
@@ -1006,8 +1016,9 @@ pub fn ssh_command_ip_with_auth(
 /// before the next attempt. Once `retries` attempts are exhausted the command
 /// output and error are printed to stderr and the last error is returned.
 ///
-/// Note that `timeout_s` is not a per-attempt deadline — individual connection
-/// and I/O operations may block for as long as the OS or SSH layer allows.
+/// Note that `timeout_s` is not a per-attempt deadline. Each attempt is only
+/// bounded by `attempt_timeout`, otherwise individual connection and I/O
+/// operations may block for as long as the OS or SSH layer allows.
 // TODO since we have we probably want to migrate every single invocation to a
 // more graceful combination of wait_until() and ssh_command_ip_with_auth().
 pub fn ssh_command_ip_with_auth_retry(
@@ -1017,10 +1028,11 @@ pub fn ssh_command_ip_with_auth_retry(
     retries: u8,
     // Base unit for the inter-retry sleep duration, in seconds.
     timeout_s: u8,
+    attempt_timeout: Option<Duration>,
 ) -> Result<String, SshCommandError> {
     let mut counter = 0;
     loop {
-        match ssh_command_ip_with_auth(command, auth, ip, None) {
+        match ssh_command_ip_with_auth(command, auth, ip, attempt_timeout) {
             Ok(s) => return Ok(s),
             Err(e) => {
                 counter += 1;
@@ -1060,6 +1072,7 @@ pub fn ssh_command_ip(
         ip,
         retries,
         timeout,
+        None,
     )
 }
 
@@ -1354,41 +1367,49 @@ impl Guest {
     }
 
     pub fn ssh_command(&self, command: &str) -> Result<String, SshCommandError> {
-        ssh_command_ip(
+        ssh_command_ip_with_auth_retry(
             command,
+            &default_guest_auth(),
             &self.network.guest_ip0,
             DEFAULT_SSH_RETRIES,
             DEFAULT_SSH_TIMEOUT,
+            Some(GUEST_SSH_COMMAND_TIMEOUT),
         )
     }
 
     #[cfg(target_arch = "x86_64")]
     pub fn ssh_command_l1(&self, command: &str) -> Result<String, SshCommandError> {
-        ssh_command_ip(
+        ssh_command_ip_with_auth_retry(
             command,
+            &default_guest_auth(),
             &self.network.guest_ip0,
             DEFAULT_SSH_RETRIES,
             DEFAULT_SSH_TIMEOUT,
+            Some(GUEST_SSH_COMMAND_TIMEOUT),
         )
     }
 
     #[cfg(target_arch = "x86_64")]
     pub fn ssh_command_l2_1(&self, command: &str) -> Result<String, SshCommandError> {
-        ssh_command_ip(
+        ssh_command_ip_with_auth_retry(
             command,
+            &default_guest_auth(),
             &self.network.l2_guest_ip1,
             DEFAULT_SSH_RETRIES,
             DEFAULT_SSH_TIMEOUT,
+            Some(GUEST_SSH_COMMAND_TIMEOUT),
         )
     }
 
     #[cfg(target_arch = "x86_64")]
     pub fn ssh_command_l2_2(&self, command: &str) -> Result<String, SshCommandError> {
-        ssh_command_ip(
+        ssh_command_ip_with_auth_retry(
             command,
+            &default_guest_auth(),
             &self.network.l2_guest_ip2,
             DEFAULT_SSH_RETRIES,
             DEFAULT_SSH_TIMEOUT,
+            Some(GUEST_SSH_COMMAND_TIMEOUT),
         )
     }
 
