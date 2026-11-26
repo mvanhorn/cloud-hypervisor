@@ -900,9 +900,10 @@ jobs:
           image="ghcr.io/cloud-hypervisor/cloud-hypervisor:$(sed -n 's/^CTR_IMAGE_VERSION="\(.*\)"$/\1/p' scripts/dev_cli.sh)"
           { docker pull -q "$image" && docker run --rm "$image" true; } &
           sudo apt-get -y install zstd
-          az storage blob download --max-connections 16 --no-progress --container-name private-images --file /dev/shm/windows-server-2025-amd64-1.raw.zst --name windows-server-2025-amd64-1.raw.zst --connection-string "${{ secrets.CH_PRIVATE_IMAGES }}"
-          zstd -d -q --sparse --rm /dev/shm/windows-server-2025-amd64-1.raw.zst -o "$HOME/workloads/windows-server-2025-amd64-1.raw"
-          wait
+          time az storage blob download --max-connections 16 --no-progress --container-name private-images --file /dev/shm/windows-server-2025-amd64-1.raw.zst --name windows-server-2025-amd64-1.raw.zst --connection-string "${{ secrets.CH_PRIVATE_IMAGES }}"
+          time zstd -d -q --sparse --rm /dev/shm/windows-server-2025-amd64-1.raw.zst -o "$HOME/workloads/windows-server-2025-amd64-1.raw"
+          time wait
+          free -g
       - name: Run Windows guest integration tests
         timeout-minutes: 30
         run: scripts/dev_cli.sh tests --integration-windows --libc ${{ matrix.libc }}

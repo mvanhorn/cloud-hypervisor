@@ -659,14 +659,20 @@ cmd_tests() {
     )
 
     if [ "$integration" = true ]; then
-        say "Running integration tests for $target..."
+        say "Timing container starts at $(date +%T.%N)..."
+        time udevadm settle
+        systemctl list-jobs --no-pager | tail -5
+        time "$DOCKER_RUNTIME" run --rm "$CTR_IMAGE" true
+        time "$DOCKER_RUNTIME" run --rm "$CTR_IMAGE" true
+        say "Running integration tests for $target at $(date +%T.%N)..."
+        # shellcheck disable=SC2016
         run_container "$DOCKER_RUNTIME" run \
             "${common_args[@]}" \
             "${common_env_args[@]}" \
             --env PARALLEL_INTEGRATION_TESTS_NUM="${PARALLEL_INTEGRATION_TESTS_NUM:-}" \
             --env LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE" \
             "$CTR_IMAGE" \
-            dbus-run-session ./scripts/run_integration_tests_"$(uname -m)".sh "$@" || fix_dir_perms $? || exit $?
+            sh -c 'echo "container started at $(date +%T.%N)"; exec dbus-run-session "$@"' sh ./scripts/run_integration_tests_"$(uname -m)".sh "$@" || fix_dir_perms $? || exit $?
     fi
 
     if [ "$integration_cvm" = true ]; then
