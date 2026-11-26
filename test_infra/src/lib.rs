@@ -1070,8 +1070,11 @@ pub fn wait_for_ssh(
     ip: &str,
     timeout: Duration,
 ) -> Result<String, WaitForSshError> {
+    // Bound each attempt, so that a stalled session is retried with a new
+    // connection rather than using up the whole timeout.
+    let attempt_timeout = timeout.min(Duration::from_secs(30));
     wait_until_succeeds(timeout, || {
-        ssh_command_ip_with_auth(command, auth, ip, Some(timeout))
+        ssh_command_ip_with_auth(command, auth, ip, Some(attempt_timeout))
     })
     .map_err(|source| WaitForSshError::Timeout {
         command: command.to_string(),
