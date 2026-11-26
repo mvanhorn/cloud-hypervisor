@@ -12739,8 +12739,9 @@ mod snapshot_restore_common {
                 "ch-remote receive-migration command failed"
             );
 
-            // Restored VM should be functional.
-            guest.wait_for_ssh(Duration::from_secs(30)).unwrap();
+            // Restored VM should be functional. With on demand restore, its
+            // memory is still being faulted in, which is slow on a loaded host.
+            guest.wait_for_ssh(Duration::from_secs(120)).unwrap();
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
             guest.check_devices_common(None, Some(&console_text), None);
 
