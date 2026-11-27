@@ -3667,8 +3667,65 @@ mod common_parallel {
             .spawn()
             .unwrap();
 
+        // Temporary: kill a hung VMM after four minutes, printing the thread
+        // states and the guest console and VMM output so far.
+        let pid = child.id();
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let readers: Vec<Box<dyn io::Read + Send>> = vec![
+            Box::new(child.stdout.take().unwrap()),
+            Box::new(child.stderr.take().unwrap()),
+        ];
+        for mut reader in readers {
+            let captured = Arc::clone(&captured);
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    captured.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+            });
+        }
+        let finished = Arc::new(AtomicBool::new(false));
+        let watchdog = {
+            let finished = Arc::clone(&finished);
+            let captured = Arc::clone(&captured);
+            thread::spawn(move || {
+                let start = Instant::now();
+                while !finished.load(Ordering::SeqCst) {
+                    if start.elapsed() > Duration::from_secs(240) {
+                        for e in fs::read_dir(format!("/proc/{pid}/task")).unwrap().flatten() {
+                            let t = e.path();
+                            eprintln!(
+                                "CPU hotplug hang: thread {} {} wchan {} stack {}",
+                                t.file_name().unwrap().to_string_lossy(),
+                                fs::read_to_string(t.join("comm"))
+                                    .unwrap_or_default()
+                                    .trim(),
+                                fs::read_to_string(t.join("wchan"))
+                                    .unwrap_or_default()
+                                    .trim(),
+                                fs::read_to_string(t.join("stack"))
+                                    .unwrap_or_default()
+                                    .replace('\n', " | ")
+                            );
+                        }
+                        eprintln!(
+                            "CPU hotplug hang: output so far:\n{}",
+                            String::from_utf8_lossy(&captured.lock().unwrap())
+                        );
+                        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+                        return;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            })
+        };
+
         let r = panic::catch_unwind(|| {
             guest.wait_vm_boot().unwrap();
+            eprintln!("CPU hotplug: booted");
 
             assert_eq!(guest.get_cpu_count().unwrap_or_default(), 2);
             // Ensure the CPUs to be hotplugged are not already present but offline.
@@ -3683,6 +3740,7 @@ mod common_parallel {
             // Resize the VM
             let desired_vcpus = 4;
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
+            eprintln!("CPU hotplug: resized to {desired_vcpus}");
 
             guest
                 .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online")
@@ -3690,11 +3748,13 @@ mod common_parallel {
             guest
                 .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online")
                 .unwrap();
+            eprintln!("CPU hotplug: onlined cpu2 and cpu3");
             assert!(wait_until(Duration::from_secs(10), || {
                 guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
             }));
 
             guest.reboot_linux(0);
+            eprintln!("CPU hotplug: rebooted");
 
             assert_eq!(
                 guest.get_cpu_count().unwrap_or_default(),
@@ -3704,6 +3764,7 @@ mod common_parallel {
             // Resize the VM
             let desired_vcpus = 2;
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
+            eprintln!("CPU hotplug: resized to {desired_vcpus}");
 
             assert!(wait_until(Duration::from_secs(10), || {
                 guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
@@ -3721,6 +3782,7 @@ mod common_parallel {
             // Resize the VM back up to 4
             let desired_vcpus = 4;
             resize_command(&api_socket, Some(desired_vcpus), None, None, None);
+            eprintln!("CPU hotplug: resized to {desired_vcpus}");
 
             guest
                 .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu2/online")
@@ -3728,10 +3790,13 @@ mod common_parallel {
             guest
                 .ssh_command("echo 1 | sudo tee /sys/bus/cpu/devices/cpu3/online")
                 .unwrap();
+            eprintln!("CPU hotplug: onlined cpu2 and cpu3");
             assert!(wait_until(Duration::from_secs(10), || {
                 guest.get_cpu_count().unwrap_or_default() == u32::from(desired_vcpus)
             }));
         });
+        finished.store(true, Ordering::SeqCst);
+        watchdog.join().unwrap();
 
         kill_child(&mut child);
         let output = child.wait_with_output().unwrap();
