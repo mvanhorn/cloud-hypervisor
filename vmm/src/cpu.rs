@@ -803,23 +803,20 @@ pub struct CpuManager {
     hypervisor: Arc<dyn hypervisor::Hypervisor>,
     #[cfg(feature = "sev_snp")]
     sev_snp_enabled: bool,
-    // State of the core scheduling group leader election (VM mode).
+    // State of the core scheduling group leader (VM mode).
     core_scheduling_group_leader: Arc<AtomicI32>,
     #[cfg(feature = "igvm")]
     igvm_enabled: bool,
 }
 
-/// State of the core scheduling group leader election for VM-wide cookie
-/// sharing.
+/// State of the core scheduling group leader for VM-wide cookie sharing.
 ///
 /// The value will be in an `AtomicI32`. Positive values represent a leader
 /// TID (cookie ready).
 #[repr(i32)]
 enum CoreSchedulingLeader {
-    /// No leader elected yet.
+    /// The leader has not created the cookie yet.
     Initial = 0,
-    /// A leader has been elected and is creating the cookie.
-    Elected = -1,
     /// The leader failed to create the cookie.
     Error = -2,
 }
@@ -832,7 +829,6 @@ impl TryFrom<i32> for CoreSchedulingLeader {
     fn try_from(value: i32) -> result::Result<Self, ()> {
         match value {
             0 => Ok(Self::Initial),
-            -1 => Ok(Self::Elected),
             -2 => Ok(Self::Error),
             _ => Err(()),
         }
@@ -1344,19 +1340,12 @@ impl CpuManager {
                             }
                         }
                         CoreScheduling::Vm => {
-                            // First vCPU creates a cookie; all others share from it.
+                            // vCPU 0 creates a cookie and all others share it.
+                            // vCPU 0 cannot be removed, so it is still there to
+                            // share from when more vCPUs are hotplugged.
                             // SAFETY: gettid() is always safe to call.
                             let my_tid = unsafe { libc::gettid() };
-                            if core_scheduling_group_leader
-                                .compare_exchange(
-                                    CoreSchedulingLeader::Initial as i32,
-                                    CoreSchedulingLeader::Elected as i32,
-                                    Ordering::AcqRel,
-                                    Ordering::Acquire,
-                                )
-                                .is_ok()
-                            {
-                                // We are the group leader — create the cookie
+                            if vcpu_id == 0 {
                                 if let Err(e) = core_scheduling_create() {
                                     error!("Failed to create core scheduling cookie: {e:?}");
                                     // This will force the loop in the other threads to break out
@@ -1374,10 +1363,7 @@ impl CpuManager {
                                     let v = core_scheduling_group_leader.load(Ordering::Acquire);
                                     match CoreSchedulingLeader::try_from(v) {
                                         Ok(CoreSchedulingLeader::Error) => return,
-                                        Ok(
-                                            CoreSchedulingLeader::Initial
-                                            | CoreSchedulingLeader::Elected,
-                                        ) => hint::spin_loop(),
+                                        Ok(CoreSchedulingLeader::Initial) => hint::spin_loop(),
                                         Err(()) => break v,
                                     }
                                 };
