@@ -6155,9 +6155,56 @@ mod common_parallel {
                      echo 1 | sudo tee /proc/sys/vm/compact_memory > /dev/null",
                 )
                 .unwrap();
-            assert!(wait_until(Duration::from_secs(120), || process_rss_kib(
-                pid
-            ) < 1310720));
+            let shrunk = wait_until(Duration::from_secs(120), || process_rss_kib(pid) < 1310720);
+            // Temporary diagnostics for free page reporting stalling.
+            if !shrunk {
+                let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+                let rss_lines: Vec<&str> =
+                    status.lines().filter(|l| l.starts_with("Rss")).collect();
+                let smaps = fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap_or_default();
+                let big: Vec<String> = smaps
+                    .split("VmFlags")
+                    .filter(|b| {
+                        b.contains("Size:            3145728 kB")
+                            || b.contains("Size:            1048576 kB")
+                    })
+                    .map(|b| {
+                        b.lines()
+                            .filter(|l| {
+                                [
+                                    "Size",
+                                    "Rss",
+                                    "Anonymous",
+                                    "AnonHugePages",
+                                    "Private_Clean",
+                                    "Private_Dirty",
+                                    "FilePmdMapped",
+                                ]
+                                .iter()
+                                .any(|k| l.starts_with(k))
+                                    || l.contains('-')
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .collect();
+                eprintln!("FPR stall: host {rss_lines:?} mappings {big:?}");
+                eprintln!(
+                    "FPR stall: guest: {:?}",
+                    guest.ssh_command(
+                        "cat /sys/devices/system/clocksource/clocksource0/current_clocksource \
+                         /sys/devices/system/clockevents/clockevent0/current_device; \
+                         grep -E ' LOC:| CAL:|reporting' /proc/interrupts; sleep 5; \
+                         grep -E ' LOC:|reporting' /proc/interrupts; free -m | head -2; true"
+                    )
+                );
+                let woke = wait_until(Duration::from_secs(30), || process_rss_kib(pid) < 1310720);
+                eprintln!(
+                    "FPR stall: rss after waking the guest {} shrunk={woke}",
+                    process_rss_kib(pid)
+                );
+            }
+            assert!(shrunk);
             let rss = process_rss_kib(pid);
             println!("RSS {rss} < 1310720");
             assert!(rss < 1310720);
